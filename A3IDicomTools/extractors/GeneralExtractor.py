@@ -22,12 +22,13 @@ from .functional_extractors import (
 )
 from ..help_data.uid_categories import _mr_tags, _tomo_tags, _xray_tags
 from glob import glob 
-
+from pydicom.misc import is_dicom
 class StorageClass(StrEnum):
     MRCT = "MRCT"
     TOMO = "TOMO"
     XRAY = "XRAY"
     OTHER = "OTHER"
+    INVALID = "INVALID"
 
 
 @ExtractorRegister.register("General")
@@ -196,12 +197,16 @@ class GeneralExtractor:
 
         storage_d = defaultdict(list)
         with Pool(self.processes) as P:
-            path_glob = Path(self.dicom_home).rglob("*.dcm")
+            path_glob = Path(self.dicom_home).rglob("*")
             if self.ApplyParentFilter: 
                 path_glob = self.filter_generator(path_glob)
             proc = P.imap_unordered(read_and_categorize_dcm, path_glob)
             for path, store_class in tqdm(proc, desc="Reading and categorizing DCMS"):
-                storage_d[store_class].append(path)
+                match store_class: 
+                    case StorageClass.INVALID:
+                        continue 
+                    case _: 
+                        storage_d[store_class].append(path)
         return storage_d
 
     def filter_generator(self, path_generator):
@@ -221,11 +226,17 @@ class GeneralExtractor:
 
 def read_and_categorize_dcm(dcm_path: pathlib.Path):
     sop_class_uid_tag = [0x0008, 0x0016]
+    store_class = StorageClass.OTHER
+    if dcm_path.is_dir(): 
+        return dcm_path, StorageClass.INVALID 
+    else: 
+        if not is_dicom(dcm_path):
+            return dcm_path, StorageClass.INVALID 
+
     dcm = pyd.dcmread(
         dcm_path, stop_before_pixels=True, specific_tags=[sop_class_uid_tag]
     )
     sop_class_uid = dcm[sop_class_uid_tag].value
-    store_class = StorageClass.OTHER
     if sop_class_uid in _mr_tags:
         store_class = StorageClass.MRCT
     if sop_class_uid in _xray_tags:
